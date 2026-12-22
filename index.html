@@ -1,6 +1,6 @@
 ---
 layout: default
-title: Plano de Leitura da Bíblia 2026
+title: Plano de Leitura da Bíblia 2027
 ---
 
 <style>
@@ -146,531 +146,176 @@ input[type=checkbox] { transform:scale(1.5); cursor:pointer; }
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<div id="plano"></div>
 <script>
 const SUPABASE_URL = "https://asrdxwjadkpbuhqnvkns.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_9SOmkyilZY-2uttPPvx6LQ_LyNccwne";
 const EMAIL_AUTORIZADO = "eliezer1789j@gmail.com";
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+const ANO = 2027;
+const CHAVE = "ano" + ANO; // separa o progresso deste ano dos anteriores
+
+// Livros na ordem da Bíblia, com o número de capítulos
+const LIVROS = [
+ ["Gênesis",50],["Êxodo",40],["Levítico",27],["Números",36],["Deuteronômio",34],["Josué",24],["Juízes",21],["Rute",4],
+ ["1 Samuel",31],["2 Samuel",24],["1 Reis",22],["2 Reis",25],["1 Crônicas",29],["2 Crônicas",36],["Esdras",10],["Neemias",13],
+ ["Ester",10],["Jó",42],["Salmos",150],["Provérbios",31],["Eclesiastes",12],["Cânticos",8],["Isaías",66],["Jeremias",52],
+ ["Lamentações",5],["Ezequiel",48],["Daniel",12],["Oséias",14],["Joel",3],["Amós",9],["Obadias",1],["Jonas",4],["Miquéias",7],
+ ["Naum",3],["Habacuque",3],["Sofonias",3],["Ageu",2],["Zacarias",14],["Malaquias",4],
+ ["Mateus",28],["Marcos",16],["Lucas",24],["João",21],["Atos",28],["Romanos",16],["1 Coríntios",16],["2 Coríntios",13],
+ ["Gálatas",6],["Efésios",6],["Filipenses",4],["Colossenses",4],["1 Tessalonicenses",5],["2 Tessalonicenses",3],
+ ["1 Timóteo",6],["2 Timóteo",4],["Tito",3],["Filemom",1],["Hebreus",13],["Tiago",5],["1 Pedro",5],["2 Pedro",3],
+ ["1 João",5],["2 João",1],["3 João",1],["Judas",1],["Apocalipse",22]
+];
+const MESES = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
+
+// Distribui os capítulos em 365 dias. O Salmo 119 tem peso 4 por ser muito longo.
+function montarDias() {
+  const capitulos = [];
+  LIVROS.forEach(([livro, total]) => {
+    for (let c = 1; c <= total; c++) capitulos.push(livro + " " + c);
+  });
+  const peso = c => c === "Salmos 119" ? 4 : 1;
+  const pesoTotal = capitulos.reduce((s, c) => s + peso(c), 0);
+  const dias = Array.from({ length: 365 }, () => []);
+  let acumulado = 0;
+  capitulos.forEach(c => {
+    const meio = acumulado + peso(c) / 2;
+    dias[Math.floor(meio * 365 / pesoTotal)].push(c);
+    acumulado += peso(c);
+  });
+  return dias;
+}
+
+function montarTabelas() {
+  const dias = montarDias();
+  let indice = 0, html = "";
+  MESES.forEach((mes, m) => {
+    const qtd = new Date(ANO, m + 1, 0).getDate();
+    let linhas = "";
+    for (let d = 1; d <= qtd; d++) {
+      dias[indice++].forEach(cap => {
+        linhas += `<tr><td>${d}</td><td>${cap}</td><td><input type="checkbox" data-cap="${cap}" aria-label="${cap}" disabled></td></tr>`;
+      });
+    }
+    html += `<details class="mes-leitura"><summary><span class="nome-mes">${mes}</span><span class="resumo-progresso-mes"><span class="trilho-progresso-mes"><span class="barra-progresso-mes"></span></span><span class="progresso-mes"></span></span></summary><table><tr><th>Dia</th><th>Leitura</th><th>Lido</th></tr>${linhas}</table></details>`;
+  });
+  document.getElementById("plano").innerHTML = html;
+}
+
 let usuarioAutenticado = null;
 let sincronizacaoPendente = null;
-let progressoLocalPendente = {};
+let progressoNuvem = {}; // tudo que já está salvo na nuvem (inclui 2026)
 
-let contador = 0;
-let indiceDiaOriginal = 0;
-const diaOriginalPorCheckbox = [];
-const totalDiasOriginais = 365;
-const leiturasComplementares = [
-  "2 Reis 20", "2 Reis 21", "2 Reis 22", "2 Reis 23", "2 Reis 24",
-  "Jonas 1", "Jonas 2", "Jonas 3", "Jonas 4"
-];
+const caixas = () => Array.from(document.querySelectorAll("#plano input[type=checkbox]"));
+const definirStatus = msg => document.getElementById("authStatus").textContent = msg;
 
-// Divide uma leitura diária em capítulos individuais, preservando livros e intervalos.
-function expandirLeitura(leitura) {
-  const capitulos = [];
-  leitura.split("/").forEach(parte => {
-    const texto = parte.trim();
-    const correspondencia = texto.match(/^(.*?)\s+(\d+)(?:\s*[–-]\s*(\d+))?$/);
-    if (correspondencia) {
-      const livro = correspondencia[1].trim();
-      const inicio = Number(correspondencia[2]);
-      const fim = correspondencia[3] ? Number(correspondencia[3]) : inicio;
-      for (let capitulo = inicio; capitulo <= fim; capitulo++) {
-        capitulos.push(livro + " " + capitulo);
-      }
-    } else {
-      // Livros de capítulo único, como Obadias, Filemom, 2 João, 3 João e Judas.
-      capitulos.push(texto);
-    }
-  });
-  return capitulos;
+function lerMarcacoes() {
+  const m = {};
+  caixas().forEach(c => { if (c.checked) m[c.dataset.cap] = true; });
+  return m;
 }
-
-// Converte marcações antigas (uma por dia) em marcações por capítulo.
-function migrarProgressoDiario(progressoAntigo) {
-  const novo = { schemaVersion: 2 };
-  for (let i = 0; i < contador; i++) {
-    const dia = diaOriginalPorCheckbox[i];
-    novo["chk_" + i] = progressoAntigo["chk_" + dia] === true;
-  }
-  for (let i = 0; i < contador; i++) {
-    if (progressoAntigo["chk_" + diaOriginalPorCheckbox[i]] === true) {
-      novo["chk_" + i] = true;
-    }
-  }
-  return novo;
+function lerLocal() {
+  try { return JSON.parse(localStorage.getItem(CHAVE)) || {}; } catch { return {}; }
 }
-
-// function to hover on each line
-document.addEventListener("mouseover", function(e){
-  if(e.target.tagName === "TD"){
-    let tr = e.target.parentElement;
-    Array.from(tr.children).forEach(td => {
-      td.style.backgroundColor = "#ffffcc";
-    });
-  }
-});
-
-// function to remove hover effect
-document.addEventListener("mouseout", function(e){
-  if(e.target.tagName === "TD"){
-    let tr = e.target.parentElement;
-    Array.from(tr.children).forEach(td => {
-      td.style.backgroundColor = "";
-    });
-  }
-});
-
-// Cria a tabela para cada mês
-function tabela(mes, dados){
-  const idMes = "mes-" + indiceDiaOriginal;
-  document.write('<details class="mes-leitura" id="'+idMes+'"><summary><span class="nome-mes">'+mes+'</span><span class="resumo-progresso-mes"><span class="trilho-progresso-mes"><span class="barra-progresso-mes" id="barra-'+idMes+'"></span></span><span class="progresso-mes" id="progresso-'+idMes+'">0/0</span></span></summary>');
-  document.write("<table><tr><th>Dia</th><th>Leitura</th><th>Lido</th></tr>");
-
-  dados.forEach((leituraDiaria, indiceDoMes) => {
-    const diaDoPlano = indiceDiaOriginal++;
-    expandirLeitura(leituraDiaria).forEach(capitulo => {
-      const id = "chk_" + contador++;
-      diaOriginalPorCheckbox.push(diaDoPlano);
-      document.write(`
-        <tr>
-          <td>${indiceDoMes + 1}</td>
-          <td>${capitulo}</td>
-          <td><input type="checkbox" id="${id}" onchange="salvar('${id}')"></td>
-        </tr>
-      `);
-    });
-  });
-
-  document.write("</table></details>");
+function aplicar(m) {
+  caixas().forEach(c => c.checked = m[c.dataset.cap] === true);
+  localStorage.setItem(CHAVE, JSON.stringify(m));
+  atualizarProgresso();
 }
-
-function criarListaComplementar() {
-  document.write('<details class="mes-leitura" id="leituras-complementares"><summary><span class="nome-mes">Leituras complementares do Antigo Testamento</span><span class="resumo-progresso-mes"><span class="trilho-progresso-mes"><span class="barra-progresso-mes" id="barra-complementares"></span></span><span class="progresso-mes" id="progresso-complementares">0/9</span></span></summary>');
-  document.write('<p style="padding: 12px 16px 0; margin-bottom: 0;">Lista separada do cronograma anual, para marcar somente estes capítulos.</p>');
-  document.write('<table><tr><th>Livro</th><th>Capítulo</th><th>Lido</th></tr>');
-  leiturasComplementares.forEach((capitulo, indice) => {
-    const separador = capitulo.lastIndexOf(" ");
-    const livro = capitulo.slice(0, separador);
-    const numero = capitulo.slice(separador + 1);
-    const id = "extra_" + indice;
-    document.write('<tr><td>' + livro + '</td><td>' + numero + '</td><td><input type="checkbox" id="' + id + '" onchange="salvarComplementar(\'' + id + '\')"></td></tr>');
-  });
-  document.write("</table></details>");
-}
-
-function definirStatus(mensagem) {
-  const status = document.getElementById("authStatus");
-  if (status) status.textContent = mensagem;
-}
-
 function definirMarcacoesAtivas(ativo) {
-  for (let i = 0; i < contador; i++) {
-    const checkbox = document.getElementById("chk_" + i);
-    if (checkbox) checkbox.disabled = !ativo;
-  }
-  leiturasComplementares.forEach((_, i) => {
-    const checkbox = document.getElementById("extra_" + i);
-    if (checkbox) checkbox.disabled = !ativo;
-  });
+  caixas().forEach(c => c.disabled = !ativo);
   document.getElementById("loginButton").style.display = ativo ? "none" : "inline-block";
   document.getElementById("passwordInput").style.display = ativo ? "none" : "inline-block";
   document.getElementById("logoutButton").style.display = ativo ? "inline-block" : "none";
 }
-
-function lerProgressoAtual() {
-  const progresso = {};
-  for (let i = 0; i < contador; i++) {
-    const id = "chk_" + i;
-    progresso[id] = document.getElementById(id).checked;
-  }
-  leiturasComplementares.forEach((_, i) => {
-    const id = "extra_" + i;
-    progresso[id] = document.getElementById(id).checked;
+function atualizarProgresso() {
+  const pct = lista => lista.length ? Math.round(lista.filter(c => c.checked).length / lista.length * 100) : 0;
+  const barra = document.getElementById("progressoBar");
+  barra.style.width = barra.textContent = pct(caixas()) + "%";
+  document.querySelectorAll("details.mes-leitura").forEach(mes => {
+    const lista = Array.from(mes.querySelectorAll("input[type=checkbox]"));
+    mes.querySelector(".progresso-mes").textContent = lista.filter(c => c.checked).length + "/" + lista.length;
+    mes.querySelector(".barra-progresso-mes").style.width = pct(lista) + "%";
   });
-  return progresso;
 }
-
-function aplicarProgresso(progresso) {
-  for (let i = 0; i < contador; i++) {
-    const id = "chk_" + i;
-    const marcado = progresso && progresso[id] === true;
-    document.getElementById(id).checked = marcado;
-    localStorage.setItem(id, String(marcado));
-  }
-  leiturasComplementares.forEach((_, i) => {
-    const id = "extra_" + i;
-    const marcado = progresso && progresso[id] === true;
-    document.getElementById(id).checked = marcado;
-    localStorage.setItem(id, String(marcado));
-  });
-  atualizarProgresso();
-}
-
-function carregarProgressoLocal() {
-  progressoLocalPendente = {};
-  for (let i = 0; i < contador; i++) {
-    const id = "chk_" + i;
-    const marcado = localStorage.getItem(id) === "true";
-    progressoLocalPendente[id] = marcado;
-    // Exibe o progresso salvo neste navegador mesmo antes do login.
-    // As caixas continuam desativadas até a autenticação ser concluída.
-    document.getElementById(id).checked = marcado;
-  }
-  leiturasComplementares.forEach((_, i) => {
-    const id = "extra_" + i;
-    const marcado = localStorage.getItem(id) === "true";
-    progressoLocalPendente[id] = marcado;
-    document.getElementById(id).checked = marcado;
-  });
-  atualizarProgresso();
-}
-
-// Leva a página ao primeiro capítulo ainda não concluído.
 function irParaProximaLeitura() {
-  let alvo = null;
-  for (let i = 0; i < contador; i++) {
-    const checkbox = document.getElementById("chk_" + i);
-    if (checkbox && !checkbox.checked) {
-      alvo = checkbox;
-      break;
-    }
-  }
-
-  // Se tudo estiver concluído, mostra a última leitura do plano.
-  if (!alvo && contador > 0) {
-    alvo = document.getElementById("chk_" + (contador - 1));
-  }
-
-  if (alvo) {
-    // Abre o mês da próxima leitura antes de rolar.
-    const mes = alvo.closest("details.mes-leitura");
-    if (mes) mes.open = true;
-    // Pequeno atraso para a tabela terminar de renderizar antes de rolar.
-    setTimeout(() => {
-      alvo.closest("tr").scrollIntoView({ behavior: "auto", block: "center" });
-    }, 150);
-  }
-}
-
-// Salva localmente e sincroniza com a nuvem após pequenas pausas.
-function salvarComplementar(id) {
-  if (!usuarioAutenticado) {
-    document.getElementById(id).checked = false;
-    definirStatus("Entre com sua conta para alterar e sincronizar suas marcações.");
-    return;
-  }
-  localStorage.setItem(id, String(document.getElementById(id).checked));
-  atualizarProgresso();
-  clearTimeout(sincronizacaoPendente);
-  sincronizacaoPendente = setTimeout(salvarProgressoNaNuvem, 500);
-}
-
-function salvar(id) {
-  if (!usuarioAutenticado) {
-    document.getElementById(id).checked = false;
-    definirStatus("Entre com seu e-mail e senha para alterar e sincronizar suas marcações.");
-    return;
-  }
-  localStorage.setItem(id, String(document.getElementById(id).checked));
-  atualizarProgresso();
-  clearTimeout(sincronizacaoPendente);
-  sincronizacaoPendente = setTimeout(salvarProgressoNaNuvem, 500);
+  const alvo = caixas().find(c => !c.checked) || caixas().pop();
+  alvo.closest("details").open = true;
+  setTimeout(() => alvo.closest("tr").scrollIntoView({ block: "center" }), 150);
 }
 
 async function salvarProgressoNaNuvem() {
   if (!usuarioAutenticado) return;
-  const { error } = await supabaseClient
-    .from("bible_reading_progress")
-    .upsert({
-      user_id: usuarioAutenticado.id,
-      progress: { ...lerProgressoAtual(), schemaVersion: 2 },
-      updated_at: new Date().toISOString()
-    }, { onConflict: "user_id" });
-
-  if (error) {
-    definirStatus("Não foi possível sincronizar agora. Suas marcações continuam salvas neste dispositivo; tente novamente mais tarde.");
-    console.error("Erro ao sincronizar progresso:", error.message);
-  } else {
-    definirStatus("Conectado como " + EMAIL_AUTORIZADO + ". Suas marcações estão sincronizadas.");
-  }
+  progressoNuvem = { ...progressoNuvem, [CHAVE]: lerMarcacoes() };
+  const { error } = await supabaseClient.from("bible_reading_progress").upsert({
+    user_id: usuarioAutenticado.id,
+    progress: progressoNuvem,
+    updated_at: new Date().toISOString()
+  }, { onConflict: "user_id" });
+  definirStatus(error
+    ? "Não foi possível sincronizar agora. Suas marcações continuam salvas neste dispositivo."
+    : "Conectado como " + EMAIL_AUTORIZADO + ". Suas marcações estão sincronizadas.");
+  if (error) console.error(error.message);
 }
 
 async function entrarComSenha() {
-  const senha = document.getElementById("passwordInput").value;
-  if (!senha) {
-    definirStatus("Digite sua senha para entrar.");
-    return;
-  }
-
+  const campo = document.getElementById("passwordInput");
+  if (!campo.value) return definirStatus("Digite sua senha para entrar.");
   definirStatus("Verificando seus dados de acesso...");
-  const { error } = await supabaseClient.auth.signInWithPassword({
-    email: EMAIL_AUTORIZADO,
-    password: senha
-  });
-
-  if (error) {
-    definirStatus("Não foi possível entrar. Confira a senha e tente novamente.");
-    console.error("Erro ao entrar:", error.message);
-    return;
-  }
-
-  document.getElementById("passwordInput").value = "";
+  const { error } = await supabaseClient.auth.signInWithPassword({ email: EMAIL_AUTORIZADO, password: campo.value });
+  if (error) return definirStatus("Não foi possível entrar. Confira a senha e tente novamente.");
+  campo.value = "";
   await iniciarSincronizacao();
 }
 
 async function sairDaConta() {
+  clearTimeout(sincronizacaoPendente);
   await supabaseClient.auth.signOut();
   usuarioAutenticado = null;
   definirMarcacoesAtivas(false);
-  carregarProgressoLocal();
-  definirStatus("Você saiu. Entre novamente para ver e sincronizar suas marcações.");
+  definirStatus("Você saiu. Entre novamente para sincronizar suas marcações.");
 }
 
 async function iniciarSincronizacao() {
   definirMarcacoesAtivas(false);
-  carregarProgressoLocal();
-
+  aplicar(lerLocal());
   const { data, error } = await supabaseClient.auth.getSession();
   if (error || !data.session) {
-    definirStatus("Entre com seu e-mail e senha para sincronizar suas marcações entre dispositivos.");
-    irParaProximaLeitura();
-    return;
+    definirStatus("Entre com sua senha para sincronizar suas marcações entre dispositivos.");
+    return irParaProximaLeitura();
   }
-
   const usuario = data.session.user;
   if ((usuario.email || "").toLowerCase() !== EMAIL_AUTORIZADO) {
     await supabaseClient.auth.signOut();
-    definirStatus("Este plano permite sincronização apenas pela conta autorizada.");
-    return;
+    return definirStatus("Este plano permite sincronização apenas pela conta autorizada.");
   }
+  const { data: registro, error: erro } = await supabaseClient
+    .from("bible_reading_progress").select("progress").eq("user_id", usuario.id).maybeSingle();
+  if (erro) return definirStatus("Erro ao carregar o progresso. Tente recarregar a página.");
 
   usuarioAutenticado = usuario;
-  definirStatus("Carregando suas marcações sincronizadas...");
-  const { data: registro, error: erroLeitura } = await supabaseClient
-    .from("bible_reading_progress")
-    .select("progress")
-    .eq("user_id", usuario.id)
-    .maybeSingle();
-
-  if (erroLeitura) {
-    usuarioAutenticado = null;
-    definirStatus("A tabela ainda não está pronta ou houve um erro de acesso. Execute supabase-setup.sql no SQL Editor do Supabase.");
-    console.error("Erro ao carregar progresso:", erroLeitura.message);
-    return;
-  }
-
-  let local = progressoLocalPendente;
-  if (local.schemaVersion !== 2) {
-    local = migrarProgressoDiario(local);
-  }
-
-  let progressoFinal;
-  if (registro && registro.progress) {
-    progressoFinal = registro.progress.schemaVersion === 2
-      ? { ...registro.progress }
-      : migrarProgressoDiario(registro.progress);
-  } else {
-    progressoFinal = { ...local };
-  }
-
-  aplicarProgresso(progressoFinal);
+  progressoNuvem = (registro && registro.progress) || {};
+  aplicar(progressoNuvem[CHAVE] || lerLocal());
   definirMarcacoesAtivas(true);
   irParaProximaLeitura();
   await salvarProgressoNaNuvem();
 }
 
-// Função para atualizar o contador de progresso
-function atualizarProgresso(){
-  let total = contador;
-  let concluidos = 0;
-  for(let i=0;i<contador;i++){
-    if(document.getElementById("chk_" + i).checked) concluidos++;
-  }
-  let perc = total ? Math.round((concluidos / total) * 100) : 0;
-  let barra = document.getElementById("progressoBar");
-  barra.style.width = perc + "%";
-  barra.innerText = perc + "%";
-
-  // Atualiza o contador de capítulos lidos em cada mês.
-  document.querySelectorAll("details.mes-leitura").forEach(mes => {
-    const caixas = mes.querySelectorAll('input[type="checkbox"]');
-    const lidos = Array.from(caixas).filter(caixa => caixa.checked).length;
-    const indicador = mes.querySelector(".progresso-mes");
-    const barraMes = mes.querySelector(".barra-progresso-mes");
-    const percentualMes = caixas.length ? Math.round((lidos / caixas.length) * 100) : 0;
-    if (indicador) indicador.textContent = lidos + "/" + caixas.length;
-    if (barraMes) barraMes.style.width = percentualMes + "%";
-  });
-}
-</script>
-
-<script>
-tabela("Janeiro", [
-"Gênesis 1 – 3","Gênesis 4 – 6","Gênesis 7 – 9","Gênesis 10 – 11",
-"Jó 1 – 4","Jó 5 – 7","Jó 8 – 10","Jó 11 – 13","Jó 14 – 17",
-"Jó 18 – 20","Jó 21 – 24","Jó 25 – 27","Jó 28 – 31","Jó 32 – 34",
-"Jó 35 – 38","Jó 39 – 42","Gênesis 12 – 15","Gênesis 16 – 19",
-"Gênesis 20 – 22","Gênesis 23 – 26","Gênesis 27 – 29","Gênesis 30 – 32",
-"Gênesis 33 – 36","Gênesis 37 – 39","Gênesis 40 – 42",
-"Gênesis 43 – 46","Gênesis 47 – 50","Êxodo 1 – 4","Êxodo 5 – 7",
-"Êxodo 8 – 10","Êxodo 11 – 13"
-]);
-
-tabela("Fevereiro", [
-"Êxodo 14 – 17","Êxodo 18 – 20","Êxodo 21 – 24","Êxodo 25 – 27",
-"Êxodo 28 – 31","Êxodo 32 – 34","Êxodo 35 – 37","Êxodo 38 – 40",
-"Levítico 1 – 4","Levítico 5 – 7","Levítico 8 – 10","Levítico 11 – 13",
-"Levítico 14 – 16","Levítico 17 – 19","Levítico 20 – 23",
-"Levítico 24 – 27","Números 1 – 3","Números 4 – 6",
-"Números 7 – 10","Números 11 – 14","Números 15 – 17",
-"Números 18 – 20","Números 21 – 24","Números 25 – 27",
-"Números 28 – 30","Números 31 – 33","Números 34 – 36",
-"Deuteronômio 1 – 3"
-]);
-
-tabela("Março", [
-"Deuteronômio 4 – 6","Deuteronômio 7 – 9","Deuteronômio 10 – 12",
-"Deuteronômio 13 – 16","Deuteronômio 17 – 19","Deuteronômio 20 – 22",
-"Deuteronômio 23 – 25","Deuteronômio 26 – 28","Deuteronômio 29 – 31",
-"Deuteronômio 32 – 34","Josué 1 – 4","Josué 5 – 7","Josué 8 – 11",
-"Josué 12 – 15","Josué 16 – 18","Josué 19 – 21","Josué 22 – 24",
-"Juízes 1 – 4","Juízes 5 – 8","Juízes 9 – 12","Juízes 13 – 15",
-"Juízes 16 – 18","Juízes 19 – 21","Rute 1 – 4",
-"1 Samuel 1 – 3","1 Samuel 4 – 7","1 Samuel 8 – 10",
-"1 Samuel 11 – 13","1 Samuel 14 – 16","1 Samuel 17 – 20",
-"1 Samuel 21 – 24"
-]);
-
-tabela("Abril", [
-"1 Samuel 25 – 28","1 Samuel 29 – 31","2 Samuel 1 – 4","2 Samuel 5 – 8",
-"2 Samuel 9 – 12","2 Samuel 13 – 15","2 Samuel 16 – 18",
-"2 Samuel 19 – 21","2 Samuel 22 – 24","Salmos 1 – 3","Salmos 4 – 6",
-"Salmos 7 – 9","Salmos 10 – 12","Salmos 13 – 15","Salmos 16 – 18",
-"Salmos 19 – 21","Salmos 22 – 24","Salmos 25 – 27","Salmos 28 – 30",
-"Salmos 31 – 33","Salmos 34 – 36","Salmos 37 – 39","Salmos 40 – 42",
-"Salmos 43 – 45","Salmos 46 – 48","Salmos 49 – 51",
-"Salmos 52 – 54","Salmos 55 – 57","Salmos 58 – 60",
-"Salmos 61 – 63"
-]);
-
-tabela("Maio", [
-"Salmos 64 – 66","Salmos 67 – 69","Salmos 70 – 72","Salmos 73 – 75",
-"Salmos 76 – 78","Salmos 79 – 81","Salmos 82 – 84","Salmos 85 – 87",
-"Salmos 88 – 90","Salmos 91 – 93","Salmos 94 – 96","Salmos 97 – 99",
-"Salmos 100 – 102","Salmos 103 – 105","Salmos 106 – 108",
-"Salmos 109 – 111","Salmos 112 – 114","Salmos 115 – 118",
-"Salmos 119","Salmos 120 – 123","Salmos 124 – 126",
-"Salmos 127 – 129","Salmos 130 – 132","Salmos 133 – 135",
-"Salmos 136 – 138","Salmos 139 – 141","Salmos 142 – 144",
-"Salmos 145 – 147","Salmos 148 – 150","1 Reis 1 – 4",
-"Provérbios 1 – 3"
-]);
-
-tabela("Junho", [
-"Provérbios 4 – 7","Provérbios 8 – 11","Provérbios 12 – 14",
-"Provérbios 15 – 18","Provérbios 19 – 21","Provérbios 22 – 24",
-"Provérbios 25 – 28","Provérbios 29 – 31","Eclesiastes 1 – 3",
-"Eclesiastes 4 – 6","Eclesiastes 7 – 9","Eclesiastes 10 – 12",
-"Cânticos 1 – 4","Cânticos 5 – 8","1 Reis 5 – 7","1 Reis 8 – 10",
-"1 Reis 11 – 13","1 Reis 14 – 16","1 Reis 17 – 19",
-"1 Reis 20 – 22","2 Reis 1 – 3","2 Reis 4 – 6",
-"2 Reis 7 – 10","2 Reis 11 – 13","Joel 1 – 3","2 Reis 14",
-"Amós 1 – 3","Amós 4 – 6","Amós 7 – 9","2 Reis 15 – 17"
-]);
-
-tabela("Julho", [
-"Oséias 1 – 4","Oséias 5 – 7","Oséias 8 – 10","Oséias 11 – 14",
-"2 Reis 18 – 19","Isaías 1 – 3","Isaías 4 – 6","Isaías 7 – 9",
-"Isaías 10 – 12","Isaías 13 – 15","Isaías 16 – 18",
-"Isaías 19 – 21","Isaías 22 – 24","Isaías 25 – 27",
-"Isaías 28 – 30","Isaías 31 – 33","Isaías 34 – 36",
-"Isaías 37 – 39","Isaías 40 – 42","Isaías 43 – 45",
-"Isaías 46 – 48","Isaías 49 – 51","Isaías 52 – 54",
-"Isaías 55 – 57","Isaías 58 – 60","Isaías 61 – 63",
-"Isaías 64 – 66","Miquéias 1 – 4","Miquéias 5 – 7",
-"Naum 1 – 3","Sofonias 1 – 3"
-]);
-
-tabela("Agosto", [
-"Habacuque 1 – 3","Obadias / Jeremias 1","Jeremias 2 – 5",
-"Jeremias 6 – 8","Jeremias 9 – 12","Jeremias 13 – 16",
-"Jeremias 17 – 20","Jeremias 21 – 23","Jeremias 24 – 26",
-"Jeremias 27 – 29","Jeremias 30 – 32","Jeremias 33 – 37",
-"2 Reis 25","Jeremias 38 – 42","Jeremias 43 – 46",
-"Jeremias 47 – 49","Jeremias 50 – 52","Lamentações 1 – 5",
-"1 Crônicas 1 – 3","1 Crônicas 4 – 6","1 Crônicas 7 – 9",
-"1 Crônicas 10 – 13","1 Crônicas 14 – 16","1 Crônicas 17 – 19",
-"1 Crônicas 20 – 23","1 Crônicas 24 – 26","1 Crônicas 27 – 29",
-"2 Crônicas 1 – 3","2 Crônicas 4 – 6","2 Crônicas 7 – 9",
-"2 Crônicas 10 – 13"
-]);
-
-tabela("Setembro", [
-"2 Crônicas 14 – 16","2 Crônicas 17 – 19","2 Crônicas 20 – 22",
-"2 Crônicas 23 – 25","2 Crônicas 26 – 29","2 Crônicas 30 – 33",
-"2 Crônicas 34 – 36","Esdras 1 – 4","Ezequiel 1 – 4",
-"Ezequiel 5 – 8","Ezequiel 9 – 12","Ezequiel 13 – 16",
-"Ezequiel 17 – 20","Ezequiel 21 – 24","Ezequiel 25 – 27",
-"Ezequiel 28 – 30","Ezequiel 31 – 33","Ezequiel 34 – 36",
-"Ezequiel 37 – 39","Ezequiel 40 – 42","Ezequiel 43 – 45",
-"Ezequiel 46 – 48","Daniel 1 – 3","Daniel 4 – 6",
-"Daniel 7 – 9","Daniel 10 – 12","Ester 1 – 3",
-"Ester 4 – 7","Ester 8 – 10","Esdras 1 – 4"
-]);
-
-tabela("Outubro", [
-"Ageu 1 – 2 / Zacarias 1","Zacarias 2 – 5","Zacarias 6 – 10",
-"Zacarias 11 – 14","Esdras 5 – 7","Esdras 8 – 10",
-"Neemias 1 – 3","Neemias 4 – 6","Neemias 7 – 9",
-"Neemias 10 – 13","Malaquias 1 – 4","Mateus 1 – 4",
-"Mateus 5 – 7","Mateus 8 – 11","Mateus 12 – 15",
-"Mateus 16 – 19","Mateus 20 – 22","Mateus 23 – 25",
-"Mateus 26 – 28","Marcos 1 – 3","Marcos 4 – 6",
-"Marcos 7 – 10","Marcos 11 – 13","Marcos 14 – 16",
-"Lucas 1 – 3","Lucas 4 – 6","Lucas 7 – 9",
-"Lucas 10 – 13","Lucas 14 – 17","Lucas 18 – 21",
-"Lucas 22 – 24"
-]);
-
-tabela("Novembro", [
-"João 1 – 3","João 4 – 6","João 7 – 10","João 11 – 13",
-"João 14 – 17","João 18 – 21","Atos 1 – 3","Atos 4 – 6",
-"Atos 7 – 9","Atos 10 – 13","Tiago 1 – 2","Tiago 3 – 5",
-"Atos 14 / Gálatas 1 – 3","Gálatas 4 – 6","Atos 15 – 19",
-"1 Tessalonicenses 1 – 5","2 Tessalonicenses 1 – 3",
-"1 Coríntios 1 – 4","1 Coríntios 5 – 8","1 Coríntios 9 – 12",
-"1 Coríntios 13 – 16","2 Coríntios 1 – 3","2 Coríntios 4 – 6",
-"2 Coríntios 7 – 9","2 Coríntios 10 – 13","Romanos 1 – 4",
-"Romanos 5 – 8","Romanos 9 – 11","Romanos 12 – 16",
-"Atos 20 – 22"
-]);
-
-tabela("Dezembro", [
-"Atos 23 – 25","Atos 26 – 28","Efésios 1 – 3","Efésios 4 – 6",
-"Filipenses 1 – 4","Colossenses 1 – 4","Hebreus 1 – 4",
-"Hebreus 5 – 7","Hebreus 8 – 10","Hebreus 11 – 13",
-"Filemom","1 Pedro 1 – 2","1 Pedro 3 – 5","2 Pedro 1 – 3",
-"1 Timóteo 1 – 3","1 Timóteo 4 – 6","Tito 1 – 3",
-"2 Timóteo 1 – 4","1 João 1 – 2","1 João 3 – 5",
-"2 João","3 João","Judas","Apocalipse 1 – 3","Apocalipse 4 – 6",
-"Apocalipse 7 – 9","Apocalipse 10 – 12","Apocalipse 13 – 15",
-"Apocalipse 16 – 18","Apocalipse 19 – 21","Apocalipse 22"
-]);
-
-criarListaComplementar();
-
-window.addEventListener('load', () => {
-  if (localStorage.getItem("progressSchemaVersion") !== "2") {
-    const progressoAntigo = {};
-    for (let dia = 0; dia < totalDiasOriginais; dia++) {
-      progressoAntigo["chk_" + dia] = localStorage.getItem("chk_" + dia) === "true";
-    }
-    const progressoMigrado = migrarProgressoDiario(progressoAntigo);
-    for (let i = 0; i < contador; i++) {
-      localStorage.setItem("chk_" + i, String(progressoMigrado["chk_" + i] === true));
-    }
-    localStorage.setItem("progressSchemaVersion", "2");
-  }
-  iniciarSincronizacao();
+montarTabelas();
+document.getElementById("plano").addEventListener("change", () => {
+  if (!usuarioAutenticado) return;
+  localStorage.setItem(CHAVE, JSON.stringify(lerMarcacoes()));
+  atualizarProgresso();
+  clearTimeout(sincronizacaoPendente);
+  sincronizacaoPendente = setTimeout(salvarProgressoNaNuvem, 500);
 });
+
+// Destaca a linha sob o cursor
+["mouseover", "mouseout"].forEach(tipo => document.addEventListener(tipo, e => {
+  if (e.target.tagName !== "TD") return;
+  Array.from(e.target.parentElement.children).forEach(td => td.style.backgroundColor = tipo === "mouseover" ? "#ffffcc" : "");
+}));
+
+iniciarSincronizacao();
 </script>
